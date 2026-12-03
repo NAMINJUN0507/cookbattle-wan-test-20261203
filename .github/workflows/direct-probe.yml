@@ -1,0 +1,37 @@
+name: Direct UDP reachability
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: windows-2025
+    timeout-minutes: 4
+    steps:
+      - name: Verify UDP 24565 round trip
+        shell: pwsh
+        env:
+          TARGET: ${{ secrets.DIRECT_TARGET }}
+          CHALLENGE: ${{ secrets.DIRECT_CHALLENGE }}
+        run: |
+          $ip = [Net.IPAddress]::Parse($env:TARGET.Trim())
+          $client = [Net.Sockets.UdpClient]::new()
+          $client.Connect($ip, 24565)
+          $client.Client.ReceiveTimeout = 3500
+          $challenge = $env:CHALLENGE.Trim()
+          $payload = [Text.Encoding]::ASCII.GetBytes("probe:" + $challenge)
+          try {
+            for ($try = 0; $try -lt 5; $try++) {
+              [void]$client.Send($payload, $payload.Length)
+              try {
+                $peer = [Net.IPEndPoint]::new([Net.IPAddress]::Any, 0)
+                $reply = [Text.Encoding]::ASCII.GetString($client.Receive([ref]$peer))
+                if ($reply -ceq ("ok:" + $challenge) -and $peer.Address.Equals($ip) -and $peer.Port -eq 24565) {
+                  Write-Output "PASS: direct public-IP UDP round trip"
+                  exit 0
+                }
+              } catch [Net.Sockets.SocketException] {}
+            }
+            throw "No direct UDP reply from Mac"
+          } finally {
+            $client.Dispose()
+          }
