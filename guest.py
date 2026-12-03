@@ -1,7 +1,10 @@
 """Windows GUI smoke test for an authenticated private game delivery endpoint."""
 import asyncio
+import base64
 import ctypes
 import io
+import hmac
+import time
 import os
 import shutil
 import subprocess
@@ -15,11 +18,18 @@ from PIL import ImageGrab
 import pyautogui
 
 BASE = os.environ["TEST_ENDPOINT"].rstrip("/")
-HEADERS = {"Authorization": "Bearer " + os.environ["TEST_KEY"]}
+AUTH_KEY = os.environ["TEST_KEY"].strip().encode()
 CIPHER = AESGCM(bytes.fromhex(os.environ["TEST_DATA_KEY"]))
 origin = urlsplit(BASE)
 if origin.scheme != "https" or not origin.hostname or not origin.hostname.endswith((".trycloudflare.com", ".lhr.life", ".lhr.rocks")):
     raise SystemExit("Expected the temporary HTTPS test endpoint")
+
+def headers(method, path):
+    stamp = str(int(time.time()))
+    nonce = os.urandom(16).hex()
+    payload = f"{method}\n{path}\n{stamp}\n{nonce}".encode()
+    return {"X-Test-Time": stamp, "X-Test-Nonce": nonce,
+            "X-Test-Signature": hmac.digest(AUTH_KEY, payload, "sha256").hex()}
 
 class GuestUDP(asyncio.DatagramProtocol):
     def __init__(self, queue):
@@ -55,7 +65,7 @@ async def main():
     loop = asyncio.get_running_loop()
     queue = asyncio.Queue(maxsize=256)
     transport, udp = await loop.create_datagram_endpoint(lambda: GuestUDP(queue), local_addr=("127.0.0.1", 24565))
-    async with ClientSession(headers=HEADERS, timeout=ClientTimeout(total=95)) as http:
+    async with ClientSession(timeout=ClientTimeout(total=48)) as http:
         sealed = Path("private-payload/windows.enc").read_bytes()
         zip_data = CIPHER.decrypt(sealed[:12], sealed[12:], b"windows-build")
         print("Authenticated private encrypted build verified.", flush=True)
@@ -64,7 +74,7 @@ async def main():
                 for name in ("CookBattle.exe", "CookBattle.pck"):
                     with archive.open(name) as source, open(Path(folder) / name, "wb") as target:
                         shutil.copyfileobj(source, target)
-            async with http.ws_connect(BASE + "/udp", heartbeat=15, max_msg_size=4096) as ws:
+            async with http.ws_connect(BASE + "/udp", headers=headers("GET", "/udp"), heartbeat=15, max_msg_size=4096) as ws:
                 async def outbound():
                     while True:
                         await ws.send_bytes(await queue.get())
@@ -72,17 +82,21 @@ async def main():
                     async for msg in ws:
                         if msg.type == WSMsgType.BINARY and udp.game_address:
                             transport.sendto(msg.data, udp.game_address)
+                        if msg.type == WSMsgType.TEXT and msg.data.startswith("saved:"):
+                            acknowledgements.add(msg.data.partition(":")[2])
+                acknowledgements = set()
                 tasks = [asyncio.create_task(outbound()), asyncio.create_task(inbound())]
                 process = subprocess.Popen([str(Path(folder) / "CookBattle.exe"), "--resolution", "800x450", "--position", "40,60"], cwd=folder, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                async def screenshot(name, rect):
+                frames = {}
+                def screenshot(name, rect):
                     _, x, y, w, h = rect
                     image = ImageGrab.grab(bbox=(x,y,x+w,y+h))
                     buffer = io.BytesIO()
-                    image.save(buffer, "PNG")
+                    image = image.quantize(colors=96)
+                    image.save(buffer, "PNG", optimize=True)
                     nonce = os.urandom(12)
                     data = nonce + CIPHER.encrypt(nonce, buffer.getvalue(), name.encode("ascii"))
-                    async with http.post(BASE + "/evidence/" + name, data=data) as response:
-                        response.raise_for_status()
+                    frames[name] = data
                 try:
                     rect = None
                     for _ in range(45):
@@ -95,7 +109,7 @@ async def main():
                     if not rect:
                         raise RuntimeError("Windows executable did not open a visible window")
                     await asyncio.sleep(4)
-                    await screenshot("menu.png", rect)
+                    screenshot("menu.png", rect)
                     print("Windows executable opened a visible game window.", flush=True)
                     hwnd, x, y, w, h = rect
                     ctypes.windll.user32.SetForegroundWindow(hwnd)
@@ -103,17 +117,28 @@ async def main():
                     pyautogui.write("127.0.0.1", interval=0.08)
                     pyautogui.press("enter")
                     await asyncio.sleep(3)
-                    await screenshot("lobby.png", rect)
+                    screenshot("lobby.png", rect)
                     print("Game join input sent.", flush=True)
                     await asyncio.sleep(8)
                     pyautogui.keyDown("d")
                     await asyncio.sleep(0.5)
                     pyautogui.keyUp("d")
-                    await screenshot("play.png", rect)
+                    screenshot("play.png", rect)
                     await asyncio.sleep(25)
-                    await screenshot("result.png", rect)
+                    screenshot("result.png", rect)
                     await asyncio.sleep(9)
-                    await screenshot("late.png", rect)
+                    screenshot("late.png", rect)
+                    order = ("late.png", "result.png", "play.png", "lobby.png")
+                    for name in order:
+                        encoded = base64.b64encode(frames[name]).decode("ascii")
+                        await ws.send_str(name + ":" + encoded)
+                    for _ in range(60):
+                        if set(order) <= acknowledgements:
+                            break
+                        await asyncio.sleep(1)
+                    print("Private evidence confirmations:", sorted(acknowledgements), flush=True)
+                    if "late.png" not in acknowledgements and "result.png" not in acknowledgements:
+                        raise RuntimeError("Windows result image was not delivered")
                     if not udp.game_address:
                         raise RuntimeError("Windows did not emit game UDP traffic")
                     print("Windows x64 executable opened, sent UDP, and returned game screenshots privately.")
