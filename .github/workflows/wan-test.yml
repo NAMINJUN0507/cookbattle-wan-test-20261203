@@ -8,6 +8,12 @@ jobs:
     timeout-minutes: 7
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: NAMINJUN0507/cookbattle-wan-payload-20261203
+          path: private-payload
+          ssh-key: ${{ secrets.TEST_DEPLOY_KEY }}
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'

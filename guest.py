@@ -56,10 +56,9 @@ async def main():
     queue = asyncio.Queue(maxsize=256)
     transport, udp = await loop.create_datagram_endpoint(lambda: GuestUDP(queue), local_addr=("127.0.0.1", 24565))
     async with ClientSession(headers=HEADERS, timeout=ClientTimeout(total=95)) as http:
-        async with http.get(BASE + "/windows.enc") as response:
-            response.raise_for_status()
-            sealed = await response.read()
-            zip_data = CIPHER.decrypt(sealed[:12], sealed[12:], b"windows-build")
+        sealed = Path("private-payload/windows.enc").read_bytes()
+        zip_data = CIPHER.decrypt(sealed[:12], sealed[12:], b"windows-build")
+        print("Authenticated private encrypted build verified.", flush=True)
         with tempfile.TemporaryDirectory() as folder:
             with ZipFile(io.BytesIO(zip_data)) as archive:
                 for name in ("CookBattle.exe", "CookBattle.pck"):
@@ -97,6 +96,7 @@ async def main():
                         raise RuntimeError("Windows executable did not open a visible window")
                     await asyncio.sleep(4)
                     await screenshot("menu.png", rect)
+                    print("Windows executable opened a visible game window.", flush=True)
                     hwnd, x, y, w, h = rect
                     ctypes.windll.user32.SetForegroundWindow(hwnd)
                     pyautogui.click(x + int(w * 0.620), y + int(h * 0.612))
@@ -104,6 +104,7 @@ async def main():
                     pyautogui.press("enter")
                     await asyncio.sleep(3)
                     await screenshot("lobby.png", rect)
+                    print("Game join input sent.", flush=True)
                     await asyncio.sleep(8)
                     pyautogui.keyDown("d")
                     await asyncio.sleep(0.5)
