@@ -1,0 +1,24 @@
+name: Direct Windows Mac co-op
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  direct-match:
+    runs-on: windows-2025
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: NAMINJUN0507/cookbattle-wan-payload-20261203
+          path: private-payload
+          ssh-key: ${{ secrets.TEST_DEPLOY_KEY }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install pillow pyautogui cryptography
+      - run: python direct-guest.py
+        env:
+          DIRECT_TARGET: ${{ secrets.DIRECT_TARGET }}
+          TEST_DATA_KEY: ${{ secrets.TEST_DATA_KEY }}
