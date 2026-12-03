@@ -11,8 +11,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python -m pip install aiohttp pillow pyautogui
+      - run: python -m pip install aiohttp pillow pyautogui cryptography
       - run: python guest.py
         env:
           TEST_ENDPOINT: ${{ secrets.TEST_ENDPOINT }}
           TEST_KEY: ${{ secrets.TEST_KEY }}
+          TEST_DATA_KEY: ${{ secrets.TEST_DATA_KEY }}

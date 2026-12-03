@@ -6,6 +6,8 @@ import os
 import shutil
 import subprocess
 import tempfile
+from urllib.parse import urlsplit
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from pathlib import Path
 from zipfile import ZipFile
 from aiohttp import ClientSession, ClientTimeout, WSMsgType
@@ -14,7 +16,9 @@ import pyautogui
 
 BASE = os.environ["TEST_ENDPOINT"].rstrip("/")
 HEADERS = {"Authorization": "Bearer " + os.environ["TEST_KEY"]}
-if not BASE.startswith("https://") or not BASE.endswith(".trycloudflare.com"):
+CIPHER = AESGCM(bytes.fromhex(os.environ["TEST_DATA_KEY"]))
+origin = urlsplit(BASE)
+if origin.scheme != "https" or not origin.hostname or not origin.hostname.endswith((".trycloudflare.com", ".lhr.life", ".lhr.rocks")):
     raise SystemExit("Expected the temporary HTTPS test endpoint")
 
 class GuestUDP(asyncio.DatagramProtocol):
@@ -52,9 +56,10 @@ async def main():
     queue = asyncio.Queue(maxsize=256)
     transport, udp = await loop.create_datagram_endpoint(lambda: GuestUDP(queue), local_addr=("127.0.0.1", 24565))
     async with ClientSession(headers=HEADERS, timeout=ClientTimeout(total=95)) as http:
-        async with http.get(BASE + "/windows.zip") as response:
+        async with http.get(BASE + "/windows.enc") as response:
             response.raise_for_status()
-            zip_data = await response.read()
+            sealed = await response.read()
+            zip_data = CIPHER.decrypt(sealed[:12], sealed[12:], b"windows-build")
         with tempfile.TemporaryDirectory() as folder:
             with ZipFile(io.BytesIO(zip_data)) as archive:
                 for name in ("CookBattle.exe", "CookBattle.pck"):
@@ -75,7 +80,9 @@ async def main():
                     image = ImageGrab.grab(bbox=(x,y,x+w,y+h))
                     buffer = io.BytesIO()
                     image.save(buffer, "PNG")
-                    async with http.post(BASE + "/evidence/" + name, data=buffer.getvalue()) as response:
+                    nonce = os.urandom(12)
+                    data = nonce + CIPHER.encrypt(nonce, buffer.getvalue(), name.encode("ascii"))
+                    async with http.post(BASE + "/evidence/" + name, data=data) as response:
                         response.raise_for_status()
                 try:
                     rect = None
