@@ -7,6 +7,26 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 4
     steps:
+      - name: Verify Windows UDP can reach the internet
+        shell: pwsh
+        run: |
+          $socket = [Net.Sockets.UdpClient]::new()
+          $socket.Client.ReceiveTimeout = 5000
+          $socket.Connect("stun.cloudflare.com", 3478)
+          $transaction = [Security.Cryptography.RandomNumberGenerator]::GetBytes(12)
+          $binding = [byte[]](0, 1, 0, 0, 33, 18, 164, 66) + $transaction
+          try {
+            [void]$socket.Send($binding, $binding.Length)
+            $peer = [Net.IPEndPoint]::new([Net.IPAddress]::Any, 0)
+            $reply = $socket.Receive([ref]$peer)
+            if ($reply.Length -lt 20 -or $reply[0] -ne 1 -or $reply[1] -ne 1 -or
+                [Convert]::ToHexString($reply[8..19]) -ne [Convert]::ToHexString($transaction)) {
+              throw "Unexpected STUN response"
+            }
+            Write-Output "PASS: Windows outbound UDP and response verified"
+          } finally {
+            $socket.Dispose()
+          }
       - name: Verify UDP 24565 round trip
         shell: pwsh
         env:
